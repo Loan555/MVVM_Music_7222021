@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Zing API tester</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --text:#1c2025; --muted:#6b7280; --ok:#15803d; --bad:#b91c1c; --accent:#2563eb; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 20px; background:var(--card); border-bottom:1px solid var(--line); display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns: minmax(320px, 420px) 1fr; gap:16px; padding:16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px; min-width:0; }
+  h2 { font-size:14px; margin:0 0 10px; }
+  button, select, input { font:inherit; padding:6px 10px; border:1px solid var(--line); border-radius:6px; background:#fff; }
+  button { cursor:pointer; } button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .songs { list-style:none; margin:0; padding:0; max-height:70vh; overflow:auto; }
+  .songs li { display:flex; gap:10px; align-items:center; padding:6px; border-radius:6px; cursor:pointer; }
+  .songs li:hover, .songs li.sel { background:#eef2ff; }
+  .songs img { width:40px; height:40px; border-radius:4px; object-fit:cover; background:#ddd; }
+  .rank { width:22px; color:var(--muted); text-align:right; font-variant-numeric:tabular-nums; }
+  .t { font-weight:600; } .a { color:var(--muted); font-size:12px; }
+  table { width:100%; border-collapse:collapse; margin-bottom:10px; }
+  td, th { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  .ok { color:var(--ok); font-weight:600; } .bad { color:var(--bad); font-weight:600; }
+  code { font:12px ui-monospace, monospace; word-break:break-all; }
+  pre { background:#0f172a; color:#e2e8f0; padding:10px; border-radius:6px; overflow:auto; max-height:45vh; font:12px ui-monospace, monospace; white-space:pre-wrap; word-break:break-all; }
+  .lyrics { white-space:pre-wrap; max-height:30vh; overflow:auto; border:1px solid var(--line); padding:8px; border-radius:6px; }
+  audio, video { width:100%; margin:6px 0; }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Zing / NhacCuaTui API tester</h1>
+  <label>Giao thức (Zing) <select id="scheme"><option value="https">https</option><option value="http">http</option></select></label>
+  <span class="muted">Chạy qua <code>server.py</code> (proxy để tránh CORS). Cần mạng Việt Nam để có link phát.</span>
+</header>
+<main>
+  <section>
+    <div class="row">
+      <h2 style="margin:0">Nguồn</h2>
+      <select id="provider"><option value="zing">Zing MP3</option><option value="nct">NhacCuaTui</option></select>
+    </div>
+    <div class="row" id="zingChartRow">
+      <select id="chartType"><option value="song">Bài hát</option><option value="video">MV</option><option value="album">Album</option></select>
+      <input id="count" type="number" min="1" max="100" value="30" style="width:70px" title="count">
+      <button class="primary" id="loadChart">Tải chart</button>
+    </div>
+    <div class="row" id="nctChartRow" hidden>
+      <select id="nctChart" style="flex:1"><option value="">(bấm Tải chart)</option></select>
+      <button class="primary" id="loadNctCharts">Tải chart</button>
+    </div>
+    <div class="row">
+      <input id="searchQ" placeholder="Từ khoá search" style="flex:1">
+      <button id="doSearch">Search</button>
+    </div>
+    <div id="listStatus" class="muted"></div>
+    <ul class="songs" id="songs"></ul>
+  </section>
+  <section>
+    <h2>Chi tiết &amp; kiểm tra endpoint</h2>
+    <div id="detail" class="muted">Chọn một bài bên trái để chạy tất cả endpoint cho bài đó.</div>
+    <h2 style="margin-top:16px">Gọi URL tuỳ ý</h2>
+    <div class="row">
+      <input id="customUrl" style="flex:1" value="https://mp3.zing.vn/xhr/chart-realtime?songId=0&videoId=0&albumId=0&chart=song&time=-1&count=5">
+      <button id="customGo">Gửi</button>
+    </div>
+    <div id="customMeta" class="muted"></div>
+    <pre id="raw">—</pre>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const scheme = () => $('scheme').value;
+const fixUrl = u => !u ? u : u.startsWith('//') ? 'https:' + u : u;
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+async function call(url) {
+  const t0 = performance.now();
+  try {
+    const r = await fetch('/proxy?url=' + encodeURIComponent(url));
+    const meta = JSON.parse(r.headers.get('X-Upstream') || '{}');
+    const text = await r.text();
+    let json = null; try { json = JSON.parse(text); } catch {}
+    if (!r.headers.get('X-Upstream')) meta.status = r.status, meta.proxy_error = json?.proxy_error || text;
+    return { url, meta, text, json, ms: Math.round(performance.now() - t0) };
+  } catch (e) {
+    return { url, meta: { status: 0, proxy_error: 'Không gọi được proxy. Bạn đã chạy server.py chưa? ' + e }, text: '', json: null, ms: 0 };
+  }
+}
+
+function verdict(res) {
+  const { meta, json, text } = res;
+  if (meta.proxy_error) return ['bad', meta.proxy_error];
+  if (meta.status >= 300 && meta.status < 400) return ['ok', 'Redirect → ' + meta.location];
+  if (meta.status !== 200) return ['bad', 'HTTP ' + meta.status];
+  if (!text.length) return ['bad', 'HTTP 200 nhưng body rỗng'];
+  if (json && 'success' in json && 'code' in json) return json.success ? ['ok', `code=${json.code} ${json.msg || ''}`] : ['bad', `code=${json.code} ${json.msg || ''}`];
+  if (json && 'err' in json) return json.err === 0 ? ['ok', 'err=0 ' + (json.msg || '')] : ['bad', `err=${json.err} ${json.msg || ''}`];
+  return ['ok', `${meta.content_type || ''} ${meta.size} bytes`];
+}
+
+function showRaw(res) {
+  $('customMeta').textContent = `${res.url}  ·  HTTP ${res.meta.status ?? '?'}  ·  ${res.meta.size ?? 0} bytes  ·  ${res.ms} ms`;
+  $('raw').textContent = res.json ? JSON.stringify(res.json, null, 2) : (res.text || JSON.stringify(res.meta, null, 2)).slice(0, 20000);
+}
+
+let current = [];
+async function loadChart() {
+  const type = $('chartType').value;
+  const url = `${scheme()}://mp3.zing.vn/xhr/chart-realtime?songId=0&videoId=0&albumId=0&chart=${type}&time=-1&count=${$('count').value}`;
+  $('listStatus').textContent = 'Đang tải…';
+  const res = await call(url); showRaw(res);
+  const [cls, msg] = verdict(res);
+  current = (res.json?.data?.[type] || []).map(s => ({ ...s, kind: type === 'video' ? 'video' : 'audio' }));
+  $('listStatus').innerHTML = `<span class="${cls}">${esc(msg)}</span> · ${current.length} mục`;
+  renderList();
+}
+
+async function doSearch() {
+  const q = $('searchQ').value.trim(); if (!q) return;
+  if (provider() === 'nct') return nctSearch(q);
+  const url = `${scheme()}://ac.mp3.zing.vn/complete?type=artist,song,key,code&num=50&query=${encodeURIComponent(q)}`;
+  $('listStatus').textContent = 'Đang tìm…';
+  const res = await call(url); showRaw(res);
+  const [cls, msg] = verdict(res);
+  const songs = (res.json?.data || []).flatMap(d => d.song || []);
+  current = songs.map(s => ({ id: s.id, name: s.name, title: s.name, artists_names: s.artist, thumbnail: s.thumb ? 'https://photo-resize-zmp3.zadn.vn/w320_r1x1_png/' + s.thumb : '', code: s.code, kind: 'audio' }));
+  $('listStatus').innerHTML = `<span class="${cls}">${esc(msg)}</span> · ${current.length} bài`;
+  renderList();
+}
+
+function renderList() {
+  $('songs').innerHTML = current.map((s, i) => `
+    <li data-i="${i}"><span class="rank">${s.position || i + 1}</span>
+      <img src="${esc(fixUrl(s.thumbnail))}" alt="" loading="lazy">
+      <div><div class="t">${esc(s.title || s.name)}</div><div class="a">${esc(s.artists_names || s.performer)} · id ${esc(s.id)}</div></div></li>`).join('');
+}
+
+$('songs').addEventListener('click', e => {
+  const li = e.target.closest('li'); if (!li) return;
+  document.querySelectorAll('.songs li.sel').forEach(x => x.classList.remove('sel'));
+  li.classList.add('sel');
+  const s = current[+li.dataset.i];
+  s.provider === 'nct' ? nctTestSong(s) : testSong(s);
+});
+
+// ---------- NhacCuaTui (graph.nhaccuatui.com; server.py adds the x-nct-* headers and ?timestamp) ----------
+const NCT = 'https://graph.nhaccuatui.com/api';
+const provider = () => $('provider').value;
+const nctItem = s => ({ provider: 'nct', id: s.key, key: s.key, name: s.name, title: s.name,
+  artists_names: s.artistName, thumbnail: s.image, duration: s.duration, kind: 'audio' });
+let nctCharts = [];
+
+async function loadNctCharts() {
+  $('listStatus').textContent = 'Đang tải danh sách chart…';
+  const res = await call(`${NCT}/v1/playlist/charts`); showRaw(res);
+  const [cls, msg] = verdict(res);
+  nctCharts = (res.json?.data || []).filter(c => (c.items || []).length);
+  const prev = $('nctChart').value;
+  $('nctChart').innerHTML = nctCharts.map((c, i) => `<option value="${i}">${esc(c.title)} · ${esc(c.name)}</option>`).join('');
+  if (prev && +prev < nctCharts.length) $('nctChart').value = prev;
+  if (!nctCharts.length) return $('listStatus').innerHTML = `<span class="${cls}">${esc(msg)}</span> · 0 chart`;
+  showNctChart();
+}
+
+// /playlist/charts only returns a preview of each chart: fetch the full one by key.
+async function showNctChart() {
+  const c = nctCharts[+$('nctChart').value]; if (!c) return;
+  $('listStatus').textContent = `Đang tải ${c.title}…`;
+  const res = await call(`${NCT}/v1/playlist/charts/${encodeURIComponent(c.key)}`); showRaw(res);
+  const [cls, msg] = verdict(res);
+  current = (res.json?.data?.items || c.items || []).filter(s => s.key).map(nctItem);
+  $('listStatus').innerHTML = `<span class="${cls}">${esc(msg)}</span> · ${esc(c.title)} · ${current.length} bài`;
+  renderList();
+}
+
+async function nctSearch(q) {
+  $('listStatus').textContent = 'Đang tìm…';
+  const res = await call(`${NCT}/v1/search/song?keyword=${encodeURIComponent(q)}&pageindex=1&pagesize=50&correct=false`); showRaw(res);
+  const [cls, msg] = verdict(res);
+  current = (res.json?.data?.songs || []).map(nctItem);
+  $('listStatus').innerHTML = `<span class="${cls}">${esc(msg)}</span> · ${current.length} bài`;
+  renderList();
+}
+
+const QUALITY_RANK = { lossless: 3, '320': 2, '128': 1 };
+async function nctTestSong(s) {
+  const k = encodeURIComponent(s.key);
+  const eps = [
+    ['song/detail', `${NCT}/v1/song/detail/${k}`],
+    ['lyric/detail', `${NCT}/v1/song/lyric/detail?songKey=${k}`],
+    ['song/similar', `${NCT}/v1/song/similar/${k}`],
+  ];
+  $('detail').innerHTML = `<div class="t">${esc(s.title)}</div><div class="a">${esc(s.artists_names)} · key ${esc(s.key)}</div><p class="muted">Đang gọi ${eps.length} endpoint…</p>`;
+  const results = await Promise.all(eps.map(([, u]) => call(u)));
+  const rows = eps.map(([name], i) => {
+    const [cls, msg] = verdict(results[i]);
+    return `<tr><td>${name}</td><td class="${cls}">${esc(msg)}</td><td>${results[i].ms} ms</td><td><button data-r="${i}">JSON</button></td></tr>`;
+  }).join('');
+
+  const d = results[0].json?.data;
+  const streams = (d?.streamURL || []).slice().sort((a, b) => (QUALITY_RANK[b.type] || 0) - (QUALITY_RANK[a.type] || 0));
+  const best = streams.find(x => !x.onlyVIP && x.stream);
+  let player = streams.map(x => {
+    const tag = x === best ? ' <span class="ok">← cao nhất được phát miễn phí</span>' : '';
+    if (x.onlyVIP) return `<div><b>${esc(x.typeUI || x.type)}</b> <span class="bad">Chỉ VIP</span> · không phát</div>`;
+    if (!x.stream) return `<div><b>${esc(x.typeUI || x.type)}</b> <span class="bad">không có link</span></div>`;
+    return `<div><b>${esc(x.typeUI || x.type)}</b>${tag}<audio controls preload="none" src="${esc(x.stream)}"></audio></div>`;
+  }).join('');
+  if (d && !streams.length) player = `<p class="bad">Không có <code>streamURL</code> cho bài này</p>`;
+
+  const lyr = results[1].json?.data?.content;
+  const lyricsHtml = lyr ? `<h2>Lời bài hát</h2><div class="lyrics">${esc(lyr)}</div>` : '';
+  const sim = results[2].json?.data?.list || [];
+  const simHtml = sim.length ? `<p class="a">Tương tự: ${sim.slice(0, 5).map(x => esc(x.name + ' – ' + x.artistName)).join(' · ')}</p>` : '';
+  const infoHtml = d ? `<p class="a">Thể loại: ${esc(d.genreName)} · Thời lượng: ${Math.floor(d.duration / 60)}:${String(d.duration % 60).padStart(2, '0')} · Lượt thích: ${esc(d.totalLiked)}</p>` : '';
+
+  $('detail').innerHTML = `<div class="t">${esc(s.title)}</div><div class="a">${esc(s.artists_names)} · key ${esc(s.key)}</div>${infoHtml}
+    <table><tr><th>Endpoint</th><th>Kết quả</th><th>Thời gian</th><th></th></tr>${rows}</table>${player}${simHtml}${lyricsHtml}`;
+  $('detail').querySelectorAll('button[data-r]').forEach(b => b.onclick = () => showRaw(results[+b.dataset.r]));
+  showRaw(results[0]);
+}
+
+function switchProvider() {
+  const nct = provider() === 'nct';
+  $('zingChartRow').hidden = nct; $('nctChartRow').hidden = !nct;
+  $('searchQ').placeholder = nct ? 'Từ khoá search (NhacCuaTui)' : 'Từ khoá search (ac.mp3.zing.vn)';
+  $('customUrl').value = nct ? `${NCT}/v1/song/detail/kw18GUIa7Mxb` : 'https://mp3.zing.vn/xhr/chart-realtime?songId=0&videoId=0&albumId=0&chart=song&time=-1&count=5';
+  current = []; renderList(); $('listStatus').textContent = '';
+  nct ? (nctCharts.length ? showNctChart() : loadNctCharts()) : loadChart();
+}
+
+async function testSong(s) {
+  const sc = scheme(), k = s.kind;
+  const eps = [
+    ['get-source', `${sc}://mp3.zing.vn/xhr/media/get-source?type=${k}&key=${encodeURIComponent(s.code || '')}`],
+    ['get-info', `${sc}://mp3.zing.vn/xhr/media/get-info?type=${k}&id=${encodeURIComponent(s.id)}`],
+    ['lyrics', `${sc}://mp3.zing.vn/xhr/lyrics/get-lyrics?media_id=${encodeURIComponent(s.id)}`],
+    ['recommend', `${sc}://mp3.zing.vn/xhr/recommend?type=${k}&id=${encodeURIComponent(s.id)}`],
+    ['streaming (cũ)', `${sc}://api.mp3.zing.vn/api/streaming/${k}/${encodeURIComponent(s.id)}/320`],
+  ];
+  $('detail').innerHTML = `<div class="t">${esc(s.title || s.name)}</div><div class="a">${esc(s.artists_names)} · code ${esc(s.code)}</div><p class="muted">Đang gọi ${eps.length} endpoint…</p>`;
+  const results = await Promise.all(eps.map(([, u]) => call(u)));
+  const rows = eps.map(([name, u], i) => {
+    const [cls, msg] = verdict(results[i]);
+    return `<tr><td>${name}</td><td class="${cls}">${esc(msg)}</td><td>${results[i].ms} ms</td><td><button data-r="${i}">JSON</button></td></tr>`;
+  }).join('');
+
+  const src = results[0].json?.data;
+  const sources = Object.entries(src?.source || {}).filter(([, v]) => v);
+  let player = '';
+  if (sources.length) {
+    player = sources.map(([q, url]) => k === 'video'
+      ? `<div><b>${esc(q)}</b><video controls preload="none" src="${esc(fixUrl(url))}"></video></div>`
+      : `<div><b>${esc(q)}</b><audio controls preload="none" src="${esc(fixUrl(url))}"></audio></div>`).join('');
+  } else if (src) {
+    player = `<p class="bad">Không có link phát trong <code>source</code>${src.msg ? ': ' + esc(src.msg) : ''}</p>`;
+  }
+  const oldStream = results[4];
+  if (oldStream.meta.location) player += `<div><b>streaming cũ (redirect)</b><audio controls preload="none" src="${esc(fixUrl(oldStream.meta.location))}"></audio></div>`;
+
+  const lyr = results[2].json?.data?.[0]?.content;
+  const lyricsHtml = lyr ? `<h2>Lời bài hát</h2><div class="lyrics">${esc(lyr.replace(/<br\s*\/?>/g, ''))}</div>` : '';
+  const info = results[1].json?.data;
+  const infoHtml = info ? `<p class="a">Nghệ sĩ: ${esc((info.artists || []).map(a => a.name).join(', '))} · Nhạc sĩ: ${esc((info.composers || []).map(a => a.name).join(', '))} · Thể loại: ${esc((info.genres || []).map(g => g.name).join(', '))}</p>` : '';
+
+  $('detail').innerHTML = `<div class="t">${esc(s.title || s.name)}</div><div class="a">${esc(s.artists_names)} · id ${esc(s.id)} · code ${esc(s.code)}</div>${infoHtml}
+    <table><tr><th>Endpoint</th><th>Kết quả</th><th>Thời gian</th><th></th></tr>${rows}</table>${player}${lyricsHtml}`;
+  $('detail').querySelectorAll('button[data-r]').forEach(b => b.onclick = () => showRaw(results[+b.dataset.r]));
+  showRaw(results[0]);
+}
+
+$('loadChart').onclick = loadChart;
+$('loadNctCharts').onclick = loadNctCharts;
+$('nctChart').onchange = showNctChart;
+$('provider').onchange = switchProvider;
+$('doSearch').onclick = doSearch;
+$('searchQ').onkeydown = e => e.key === 'Enter' && doSearch();
+$('customGo').onclick = async () => showRaw(await call($('customUrl').value.trim()));
+if (location.hash === '#nct') { $('provider').value = 'nct'; switchProvider(); } else loadChart();
+</script>
+</body>
+</html>
